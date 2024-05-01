@@ -23,7 +23,7 @@ function App() {
   return (
     <Container >
       <div className='p-2 d-flex justify-content-between'>
-        <h3 >Simple Chat App</h3>
+        <h3 >HelloWorld Chat</h3>
         <Button size='sm' variant='muted' onClick={handleLogout}><LogoutIcon /></Button>
       </div>
 

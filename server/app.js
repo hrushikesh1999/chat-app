@@ -42,33 +42,74 @@ app.post('/login', (req, res) => {
 })
 
 app.get('/chat/all/:userId', (req, res) => {
-    const { userId } = req.params
-    const { unread, page = 1, limit = 10 } = req.query
+    const userIdParam = req.params.userId;
+    const userId = String(userIdParam); // normalize to string
+    const { unread, page = 1, limit = 10 } = req.query;
 
     const pageNumber = parseInt(page);
     const limitNumber = parseInt(limit);
 
-    const userChats = chats.filter(x => x.user_id === userId)
-    const senderChats = userChats.map(x => {
-        const senderChat = chats.find(c => c.id === x.id && c.user_id !== userId)
-        return senderChat
-    })
-    let data = senderChats.map(c => {
-        const sender_details = users.find(x => x.id === c.user_id)
-        const last_message = getLastMessageByChat(messages, c.id)
-        const unread_count = getUnreadCountByChat(messages, c.id, userId)
-        return ({
-            id: c.id,
-            sender_details,
+    // all chat_ids where this user appears
+    const userChatIds = [
+        ...new Set(
+            messages
+                .filter(m => String(m.sender_id) === userId || String(m.recipient_id) === userId)
+                .map(m => m.chat_id)
+        )
+    ];
+
+    let data = userChatIds.map(chatId => {
+        // all messages for the chat (sorted by created_at to reliably pick last)
+        const chatMessages = messages
+            .filter(m => m.chat_id === chatId)
+            .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+
+        const last_message = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
+
+        // unread count for this user in this chat
+        const unread_count = chatMessages.filter(m => String(m.recipient_id) === userId && !m.read).length;
+
+        // gather participants from messages
+        const participants = new Set();
+        chatMessages.forEach(m => {
+            participants.add(String(m.sender_id));
+            participants.add(String(m.recipient_id));
+        });
+
+        // remove current user -> remaining are the "other" participants
+        participants.delete(userId);
+        const otherParticipantIds = Array.from(participants); // could be 0 (bad data), 1 (1:1), >1 (group)
+
+        // choose sender_details (for groups we pick the first other participant; adapt if you want group meta)
+        let sender_details = null;
+        if (otherParticipantIds.length > 0) {
+            sender_details = users.find(u => String(u.id) === otherParticipantIds[0]) || null;
+        } else if (last_message) {
+            // fallback: try using last_message to find a non-user id
+            const fallbackId = String(last_message.sender_id) === userId ? String(last_message.recipient_id) : String(last_message.sender_id);
+            sender_details = users.find(u => String(u.id) === fallbackId) || null;
+        } else {
+            sender_details = null;
+        }
+
+        // optional: helpful debug log when sender_details is missing
+        if (!sender_details) {
+            console.warn(`No sender_details for chat ${chatId}. otherParticipantIds=${JSON.stringify(otherParticipantIds)}, last_message=${JSON.stringify(last_message)}`);
+        }
+
+        return {
+            id: chatId,
+            sender_details, // either user object or null
             last_message,
             unread_count
-        })
-    })
+        };
+    });
 
     if (unread === "true") {
-        data = data.filter(x => x.last_message.recipient_id === userId && x.last_message.read === false)
+        data = data.filter(x => x.unread_count > 0);
     }
 
+    // pagination
     const startIndex = (pageNumber - 1) * limitNumber;
     const endIndex = startIndex + limitNumber;
     const paginatedData = data.slice(startIndex, endIndex);
@@ -79,9 +120,10 @@ app.get('/chat/all/:userId', (req, res) => {
         page: pageNumber,
         limit: limitNumber,
         totalPages: Math.ceil(data.length / limitNumber),
-        totalItems: data.length,
-    })
-})
+        totalItems: data.length
+    });
+});
+
 
 app.get('/message/:chatId', (req, res) => {
     const { chatId } = req.params
